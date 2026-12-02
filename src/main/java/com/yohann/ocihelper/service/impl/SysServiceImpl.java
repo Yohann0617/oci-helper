@@ -22,6 +22,8 @@ import com.google.api.client.json.gson.GsonFactory;
 
 import java.io.*;
 import java.nio.charset.Charset;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -517,7 +519,27 @@ public class SysServiceImpl implements ISysService {
 
             CommonUtils.unzipFile(basicDirPath, params.getEncryptionKey(), tempZip.getAbsolutePath());
 
-            unzipDir = new File(basicDirPath + file.getOriginalFilename().replaceAll(".zip", ""));
+            // 备份文件名由客户端控制，直接拼路径会导致路径遍历（CWE-22）：
+            // 如 "..\victim.zip" 会让后续清理删掉预期之外的目录（见 issue #50）。
+            // 只取 basename、去掉 .zip 后缀，并校验规范化后的路径仍在工作目录内。
+            Path fileNamePath = Paths.get(file.getOriginalFilename()).getFileName();
+            if (fileNamePath == null) {
+                throw new OciException(-1, "备份文件名不合法");
+            }
+            String zipFileName = fileNamePath.toString();
+            if (!zipFileName.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                throw new OciException(-1, "备份文件必须是 .zip 文件");
+            }
+            String dirName = zipFileName.substring(0, zipFileName.length() - ".zip".length());
+            if (dirName.isBlank() || dirName.contains("..")) {
+                throw new OciException(-1, "备份文件名不合法");
+            }
+            Path baseDir = Paths.get(basicDirPath).toAbsolutePath().normalize();
+            Path unzipPath = baseDir.resolve(dirName).normalize();
+            if (!unzipPath.startsWith(baseDir)) {
+                throw new OciException(-1, "备份文件名不合法");
+            }
+            unzipDir = unzipPath.toFile();
             if (!unzipDir.exists()) {
                 throw new OciException(-1, "解压失败");
             }
@@ -575,7 +597,14 @@ public class SysServiceImpl implements ISysService {
             throw new OciException(-1, "恢复数据失败");
         } finally {
             FileUtil.del(tempZip);
-            FileUtil.del(unzipDir);
+            // 只删除校验过的恢复目录；unzipDir 为 null 或不在工作目录内时不删，
+            // 防止遍历文件名导致误删预期之外的目录
+            if (unzipDir != null) {
+                Path baseDir = Paths.get(basicDirPath).toAbsolutePath().normalize();
+                if (unzipDir.toPath().toAbsolutePath().normalize().startsWith(baseDir)) {
+                    FileUtil.del(unzipDir);
+                }
+            }
             virtualExecutor.execute(() -> {
                 initGenMfaPng();
                 cleanAndRestartTask();
