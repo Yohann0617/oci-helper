@@ -15,6 +15,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * @author: Yohann
@@ -66,24 +67,52 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
 
         String authorizationHeader = request.getHeader("Authorization");
-        if (request.getRequestURI().contains("/api") && !noTokenList.contains(request.getRequestURI())) {
-            if (authorizationHeader != null && authorizationHeader.startsWith("Bearer ")) {
-                String token = authorizationHeader.substring(7); // 去掉"Bearer "前缀
-                // 验证token（这里可以调用你的验证逻辑）
-                boolean isValid = validateToken(token);
-                if (isValid) {
-                    return true; // 继续处理请求
-                } else {
-                    response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-                    throw new OciException(401, "无权限");
-                }
-            } else {
-                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-                throw new OciException(401, "无权限");
+        String uri = request.getRequestURI();
+        // 公开接口（登录等）直接放行
+        if (noTokenList.contains(uri)) {
+            return true;
+        }
+        // 静态前端资源直接放行（index.html、js/css/图片等，由 classpath:/dist/ 提供）；
+        // /api 下的路径永远不算静态资源，必须走 token 校验
+        if (isStaticResource(uri)) {
+            return true;
+        }
+        // 其余路径一律要求有效 Bearer token。原来只校验包含 "/api" 的 URI，
+        // 导致 /chat 等非 /api 路由可无鉴权访问（CWE-306，见 issue #54），
+        // 今后新增的非 /api 路由默认也被保护
+        if (authorizationHeader != null && authorizationHeader.startsWith("Bearer ")) {
+            String token = authorizationHeader.substring(7); // 去掉"Bearer "前缀
+            // 验证token（这里可以调用你的验证逻辑）
+            if (validateToken(token)) {
+                return true; // 继续处理请求
             }
         }
+        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        throw new OciException(401, "无权限");
+    }
 
-        return true;
+    /**
+     * 静态前端资源（由 classpath:/dist/ 提供）：首页、favicon、js/css/图片/字体等。
+     * /api 下的路径永远不算静态资源，必须走 token 校验。
+     */
+    private boolean isStaticResource(String uri) {
+        if (uri == null || uri.startsWith("/api/") || uri.equals("/api")) {
+            return false;
+        }
+        if (uri.equals("/") || uri.equals("/index.html") || uri.equals("/favicon.ico")) {
+            return true;
+        }
+        if (uri.startsWith("/js/") || uri.startsWith("/css/") || uri.startsWith("/assets/")
+                || uri.startsWith("/static/") || uri.startsWith("/webjars/")
+                || uri.startsWith("/img/") || uri.startsWith("/fonts/")) {
+            return true;
+        }
+        String lower = uri.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".html") || lower.endsWith(".js") || lower.endsWith(".css")
+                || lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                || lower.endsWith(".gif") || lower.endsWith(".svg") || lower.endsWith(".ico")
+                || lower.endsWith(".woff") || lower.endsWith(".woff2") || lower.endsWith(".ttf")
+                || lower.endsWith(".eot") || lower.endsWith(".map") || lower.endsWith(".txt");
     }
 
     @Override
