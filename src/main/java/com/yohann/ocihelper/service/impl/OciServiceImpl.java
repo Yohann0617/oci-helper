@@ -72,6 +72,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -147,6 +149,32 @@ public class OciServiceImpl implements IOciService {
         return CommonUtils.buildPage(list, params.getPageSize(), params.getCurrentPage(), total);
     }
 
+    /**
+     * 将上传的私钥文件名解析为 key 目录下的安全路径。
+     * 原始文件名由客户端控制，直接拼接到 key 目录后会导致路径遍历（CWE-22）：
+     * 如文件名是 "../../evil" 会把文件写到 key 目录之外。
+     * 这里只取 basename、白名单字符校验，并校验规范化后的路径仍在 key 目录内。
+     */
+    private static String resolveKeyFilePath(String keyDirPath, String originalFilename) {
+        if (originalFilename == null || originalFilename.isBlank()) {
+            throw new OciException(-1, "私钥文件名不能为空");
+        }
+        Path fileNamePath = Paths.get(originalFilename).getFileName();
+        if (fileNamePath == null) {
+            throw new OciException(-1, "私钥文件名不合法");
+        }
+        String fileName = fileNamePath.toString();
+        if (!fileName.matches("[A-Za-z0-9._-]+") || fileName.contains("..")) {
+            throw new OciException(-1, "私钥文件名不合法");
+        }
+        Path keyDir = Paths.get(keyDirPath).toAbsolutePath().normalize();
+        Path resolved = keyDir.resolve(fileName).normalize();
+        if (!resolved.startsWith(keyDir)) {
+            throw new OciException(-1, "私钥文件名不合法");
+        }
+        return resolved.toString();
+    }
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void addCfg(AddCfgParams params) {
@@ -156,7 +184,7 @@ public class OciServiceImpl implements IOciService {
             throw new OciException(-1, "当前配置名称已存在");
         }
 
-        String priKeyPath = keyDirPath + File.separator + params.getFile().getOriginalFilename();
+        String priKeyPath = resolveKeyFilePath(keyDirPath, params.getFile().getOriginalFilename());
         File priKey = FileUtil.touch(priKeyPath);
         try (InputStream inputStream = params.getFile().getInputStream();
              BufferedOutputStream bufferedOutputStream = new BufferedOutputStream(
