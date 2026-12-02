@@ -273,7 +273,16 @@ public class OciTask implements ApplicationRunner {
     }
 
     private void startInform() {
-        String latestVersion = CommonUtils.getLatestVersion();
+        // 获取最新版本只是启动提示信息，GitHub 不可达时不应阻断启动：
+        // getLatestVersion() 失败会抛 OciException，沿 run() 上抛会导致
+        // 整个 Spring 上下文启动失败，而 JVM 不退出、Tomcat 已关闭，
+        // 容器表面 Up、实际全部请求被拒（见 issue #43）
+        String latestVersion = "unknown";
+        try {
+            latestVersion = CommonUtils.getLatestVersion();
+        } catch (Exception e) {
+            log.warn("启动时获取最新版本失败，使用 unknown 继续启动，原因：{}", e.getMessage());
+        }
         String nowVersion = kvService.getObj(new LambdaQueryWrapper<OciKv>()
                 .eq(OciKv::getCode, SysCfgEnum.SYS_INFO_VERSION.getCode())
                 .eq(OciKv::getType, SysCfgTypeEnum.SYS_INFO.getCode())
